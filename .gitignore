@@ -1,0 +1,16 @@
+# 日志文件
+*.log
+# 缓存文件
+__pycache__/
+# 数据文件
+*.json
+# 无用文件夹
+MVSDK/
+demo/
+build/
+dist/
+.idea/
+captured_images/
+# 图片
+*.jpg
+*.jpeg
