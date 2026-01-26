@@ -27,8 +27,9 @@ from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage
 import logging
 
-from code_recognition import CodeRecognizer
-from code_storage import CodeStorage
+from object_recognition import ObjectDetector
+# from code_recognition import CodeRecognizer  # Deprecated: Replaced by ObjectDetector
+# from code_storage import CodeStorage  # Deprecated: No longer needed for object detection
 from ctypes import *
 
 sys.path.append("C:/Program Files/HuarayTech/MV Viewer/Development/Samples/Python/IMV/MVSDK")
@@ -41,20 +42,23 @@ class CameraWorker(QThread):
 
     Signals:
         image_signal: Emits QImage for video display
-        result_signal: Emits decoded QR/Barcode text
+        result_signal: Emits detection summary text (deprecated for object detection)
         error_signal: Emits error messages
         status_signal: Emits status messages for logging
         fps_signal: Emits FPS (frames per second) value
-        detection_signal: Emits detection results with position info
+        detection_signal: Emits detection results with position info (for object detection)
+        count_signal: Emits object count dictionary {class_name: count}
+        temperature_signal: Emits device temperature in Celsius
     """
 
     # Define signals for thread-safe communication
     image_signal = Signal(QImage)
-    result_signal = Signal(str)
+    result_signal = Signal(str)  # Deprecated for object detection, kept for compatibility
     error_signal = Signal(str)
     status_signal = Signal(str)
     fps_signal = Signal(float)
-    detection_signal = Signal(list)  # Emits list of detections with positions
+    detection_signal = Signal(list)  # Emits list of detections with positions (for OBB drawing)
+    count_signal = Signal(dict)  # NEW: Emits object count dictionary {class_name: count}
     temperature_signal = Signal(float)  # Emits device temperature in Celsius
 
     def __init__(self, camera):
@@ -78,8 +82,11 @@ class CameraWorker(QThread):
             self.logger.addHandler(file_handler)
         self.camera = camera
         self.running = False
-        self.recognizer = CodeRecognizer()
-        self.storage = CodeStorage()
+        # Replace CodeRecognizer with ObjectDetector
+        # TODO: Update model_path to your custom trained model (e.g., "best.pt")
+        self.detector = ObjectDetector(model_path="yolo26n-obb.pt", confidence_threshold=0.5)
+        # self.recognizer = CodeRecognizer()  # Deprecated
+        # self.storage = CodeStorage()  # Deprecated
 
         # Async recognition queue and thread
         self.recognition_queue = queue.Queue(maxsize=2)  # Limit queue size to avoid memory buildup
@@ -88,7 +95,11 @@ class CameraWorker(QThread):
 
         # Frame skip counter for recognition optimization
         self.frame_count = 0
-        self.recognition_interval = 10  # Process every 10th frame for async recognition
+        # TODO: Adjust recognition_interval based on performance
+        # Lower value = more frequent detection (more accurate but slower)
+        # Higher value = less frequent detection (faster but may miss objects)
+        # Recommended: 10-30 for real-time applications
+        self.recognition_interval = 10  # Process every 10th frame for async object detection
 
         # Display frame skip counter for UI optimization
         self.display_count = 0
@@ -227,46 +238,47 @@ class CameraWorker(QThread):
 
     def _recognition_worker(self):
         """
-        Async recognition worker thread.
+        Async object detection worker thread.
 
         Processes frames from recognition queue without blocking display.
+        Uses YOLO-OBB model to detect, classify, and count objects.
         """
-        self.logger.info("Recognition worker started")
+        self.logger.info("Object detection worker started")
 
         while self.recognition_running:
             try:
                 # Wait for frame with timeout
                 rgb_image = self.recognition_queue.get(timeout=0.5)
 
-                # Convert RGB to BGR for recognition
+                # Convert RGB to BGR for YOLO detection (OpenCV format)
                 bgr_image = rgb_image[:, :, ::-1]
 
-                # Detect codes with positions
-                decoded_text, detections = self.recognizer.detect_codes_with_positions(bgr_image)
+                # Detect objects using YOLO-OBB
+                detections, counts = self.detector.detect_objects(bgr_image)
 
-                # Emit results and Store
-                if decoded_text:
-                    codes = decoded_text.split(", ")
-                    for code in codes:
-                        code_type = code.split(":", 1)[0] if ":" in code else "Unknown"
-                        text = code.split(":", 1)[1] if ":" in code else code
+                # Emit detection results for drawing on frame
+                # detections format: [{'class_id': str, 'confidence': float, 'bbox': np.array, 'center': tuple, 'angle': float}, ...]
+                self.detection_signal.emit(detections)
 
-                    is_new = self.storage.add_code(text, code_type=code_type)
+                # Emit object counts for statistics table
+                # counts format: {'Bearing_01': 3, 'Gear_02': 2, ...}
+                self.count_signal.emit(counts)
 
-                    if is_new: # Only emit new codes
-                        self.result_signal.emit(decoded_text)
-                        self.logger.info(f"New code recognized and stored: {decoded_text}")
-                    else:
-                        self.logger.debug(f"Duplicate code recognized: {decoded_text}")
-
-                self.detection_signal.emit(detections) # Emit detections for display
+                # Log detection summary
+                if detections:
+                    total_objects = len(detections)
+                    summary = f"Detected {total_objects} objects: {counts}"
+                    self.logger.debug(summary)
+                    # Optionally emit summary to result_signal for backward compatibility
+                    # self.result_signal.emit(summary)
 
             except queue.Empty:
                 continue
             except Exception as e:
-                self.logger.error(f"Recognition worker error: {str(e)}")
+                self.logger.error(f"Object detection worker error: {str(e)}")
+                self.logger.exception("Detection error details:")
 
-        self.logger.info("Recognition worker stopped")
+        self.logger.info("Object detection worker stopped")
 
     def _convert_frame_to_rgb(self, frame_data):
         """

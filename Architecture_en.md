@@ -20,7 +20,7 @@ The project retains its multi-threaded, signal-based architecture to ensure a re
 
 3.1 Algorithm Selection
 
-Primary Choice: YOLO (v8/v10):
+Primary Choice: YOLO (v8/26):
 
 - Function: One-stage detector for simultaneous classification (type), localization (bounding boxes), and counting.
 
@@ -55,6 +55,8 @@ detections = [
 
 - Frame-by-Frame Accumulation: Count the number of detected instances in the current frame.
 
+- Processing counter: Count every 10 (or more) images and then call yolo model to process one frame, do not process every frame like now `camera_worker.py` does
+
 - Deduplication: Use the "Async Recognition Queue" from the current `camera_worker.py` to process every Nth frame, ensuring counts are updated without lag.
 
 4.2 Spatial Mapping (Positioning)
@@ -71,11 +73,11 @@ detections = [
 
 5.2 Statistics Dashboard
 
-- Add Widget `QTableWidget`.
+- Replace current `Recognition Results and Status Log` QBox with Widget `QTableWidget`, put the log only in logging files.
 
 - Columns: 
-    | Type | Quantity | Mean Position (X, Y) |
-    | ---- | -------- | -------------------- |
+    | No. | Type | Quantity | Mean Position (X, Y) |
+    | --- | ---- | -------- | -------------------- |
 
 - Real-time FPS: Maintain the FPS overlay on the video feed for performance monitoring.
 

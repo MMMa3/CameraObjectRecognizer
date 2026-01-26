@@ -58,22 +58,9 @@ build/ and dist/ directions will be made and the application is in dist/CameraCo
 1. Click "Refresh Devices" to discover cameras
 2. Select a device from dropdown
 3. Click "Connect" to start streaming
-4. QR/Barcode results appear in the results panel
+4. Detection results appear in the results panel and Table
 5. Click "Disconnect" to stop
 
 ## TODO List
 
-### High Priority
-- [x] Add support for more pixel formats (Bayer, YUV)
-- [x] High Delay and chopping animation
-- [x] Implement visual bounding boxes for detected codes
-- [x] Add camera parameter controls (exposure, gain)
-- [x] Implement frame rate display
-
-### Medium Priority
-- [x] Implement configuration file for settings
-- [ ] Add zoom and pan controls for video
-
-### Low Priority
-- [x] Add result export functionality
-- [x] Create installer package
+...

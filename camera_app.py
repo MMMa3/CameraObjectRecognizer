@@ -27,7 +27,7 @@ import datetime
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QComboBox, QTextEdit, QGroupBox, QMessageBox, QSizePolicy,
-    QDoubleSpinBox, QLineEdit, QScrollArea
+    QDoubleSpinBox, QLineEdit, QScrollArea, QTableWidget, QTableWidgetItem, QHeaderView
 )
 from PySide6.QtCore import Qt, Slot, QPoint, QTimer
 from PySide6.QtGui import QImage, QPixmap, QPainter, QPen, QColor, QIcon
@@ -67,7 +67,7 @@ class CameraControlApp(QMainWindow):
             level=logging.WARNING
         )
         self.logger = logging.getLogger(__name__)
-        self.setWindowTitle("Industrial Camera Control - QR/Barcode Recognition")
+        self.setWindowTitle("Industrial Camera Control - Object Detection & Classification")
         self.setWindowIcon(QIcon(resource_path("icon.ico")))
         self.setGeometry(100, 100, 1100, 700)
 
@@ -82,6 +82,9 @@ class CameraControlApp(QMainWindow):
 
         # Detection results for annotation overlay
         self.current_detections = []
+
+        # Object counts for statistics table
+        self.current_counts = {}  # NEW: {class_name: count}
 
         # fps 
         self.current_fps = 0.0
@@ -175,16 +178,31 @@ class CameraControlApp(QMainWindow):
         main_layout.addWidget(video_group)
 
         # ===== Results Display Group =====
-        results_group = QGroupBox("Recognition Results and Status Log")
+        results_group = QGroupBox("Object Detection Statistics")
         results_layout = QVBoxLayout()
 
-        # Results text area
-        self.results_text = QTextEdit()
-        self.results_text.setReadOnly(True)
-        self.results_text.setPlaceholderText("QR/Barcode recognition results will appear here...")
-        self.results_text.setMinimumHeight(100)
-        self.results_text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        results_layout.addWidget(self.results_text)
+        # Statistics table (replaces text log box)
+        self.results_table = QTableWidget()
+        self.results_table.setColumnCount(4)
+        self.results_table.setHorizontalHeaderLabels(["No.", "Type", "Quantity", "Mean Position (X, Y)"])
+
+        # Set table properties
+        self.results_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)  # Read-only
+        self.results_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.results_table.setAlternatingRowColors(True)
+        self.results_table.verticalHeader().setVisible(False)
+
+        # Set column resize modes
+        header = self.results_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)  # No.
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)  # Type
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Quantity
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)  # Mean Position
+
+        self.results_table.setMinimumHeight(150)
+        self.results_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        results_layout.addWidget(self.results_table)
 
         results_group.setLayout(results_layout)
         main_layout.addWidget(results_group)
@@ -344,12 +362,13 @@ class CameraControlApp(QMainWindow):
 
             # Connect worker signals to UI slots
             self.worker.image_signal.connect(self.update_video_display)
-            self.worker.result_signal.connect(self.update_recognition_results)
+            self.worker.result_signal.connect(self.update_recognition_results)  # Kept for compatibility
             self.worker.error_signal.connect(self.handle_worker_error)
             self.worker.status_signal.connect(self.log_message)
             self.worker.fps_signal.connect(self.update_fps_display)
-            self.worker.detection_signal.connect(self.update_detections)  # New: detection results
-            self.worker.temperature_signal.connect(self.update_temperature_display)  # New: temperature monitoring
+            self.worker.detection_signal.connect(self.update_detections)  # For OBB drawing
+            self.worker.count_signal.connect(self.update_statistics_table)  # NEW: For statistics table
+            self.worker.temperature_signal.connect(self.update_temperature_display)  # Temperature monitoring
 
             # Start the worker thread
             self.worker.start()
@@ -440,6 +459,8 @@ class CameraControlApp(QMainWindow):
             self.device_combo.setEnabled(True)
             self.refresh_btn.setEnabled(True)
             self.current_detections = []  # Clear detection results
+            self.current_counts = {}  # Clear object counts
+            self.results_table.setRowCount(0)  # Clear statistics table
             self.video_label.clear()
             self.video_label.setText("No camera connected")
             self.temperature_label.setText("Mainboard Temp.: --")
@@ -494,12 +515,16 @@ class CameraControlApp(QMainWindow):
         """
         Update the recognition results display.
 
+        DEPRECATED: This method is kept for backward compatibility.
+        Object detection results are now shown in the statistics table via update_statistics_table().
+
         Args:
-            result_text: Decoded QR/Barcode text
+            result_text: Detection summary text (optional, mainly for logging)
         """
         if result_text:
-            self.results_text.append(f"[DETECTED] {result_text}")
-            self.statusBar().showMessage(f"Code detected: {result_text[:50]}...")
+            # Log to file instead of displaying in UI
+            self.logger.info(f"Detection: {result_text}")
+            self.statusBar().showMessage(f"Objects detected: {result_text[:50]}...")
 
     @Slot(float)
     def update_fps_display(self, fps):
@@ -560,26 +585,110 @@ class CameraControlApp(QMainWindow):
     @Slot(list)
     def update_detections(self, detections):
         """
-        Update detection results for overlay.
+        Update detection results for overlay drawing.
 
         Args:
-            detections: List of detection dicts with 'type', 'text', 'points'
+            detections: List of detection dicts from ObjectDetector
+                Format: [{'class_id': str, 'confidence': float, 'bbox': np.array,
+                         'center': tuple, 'angle': float}, ...]
         """
         self.current_detections = detections
 
+    @Slot(dict)
+    def update_statistics_table(self, counts):
+        """
+        Update the statistics table with object counts and positions.
+
+        Args:
+            counts: Dictionary of object counts by class name
+                Format: {'Bearing_01': 3, 'Gear_02': 2, ...}
+        """
+        self.current_counts = counts
+
+        # Clear existing table
+        self.results_table.setRowCount(0)
+
+        if not counts:
+            return
+
+        # Calculate mean positions for each class from current_detections
+        class_positions = {}  # {class_name: [(x1, y1), (x2, y2), ...]}
+
+        for detection in self.current_detections:
+            class_name = detection['class_id']
+            center = detection['center']
+
+            if class_name not in class_positions:
+                class_positions[class_name] = []
+            class_positions[class_name].append(center)
+
+        # Populate table
+        row_num = 0
+        for class_name, count in sorted(counts.items()):
+            self.results_table.insertRow(row_num)
+
+            # Column 0: No.
+            self.results_table.setItem(row_num, 0, QTableWidgetItem(str(row_num + 1)))
+
+            # Column 1: Type (class name)
+            self.results_table.setItem(row_num, 1, QTableWidgetItem(class_name))
+
+            # Column 2: Quantity
+            self.results_table.setItem(row_num, 2, QTableWidgetItem(str(count)))
+
+            # Column 3: Mean Position (X, Y)
+            if class_name in class_positions and class_positions[class_name]:
+                positions = class_positions[class_name]
+                mean_x = sum(p[0] for p in positions) / len(positions)
+                mean_y = sum(p[1] for p in positions) / len(positions)
+                pos_text = f"({mean_x:.1f}, {mean_y:.1f})"
+            else:
+                pos_text = "N/A"
+
+            self.results_table.setItem(row_num, 3, QTableWidgetItem(pos_text))
+
+            row_num += 1
+
+        # Update status bar with total count
+        total_objects = sum(counts.values())
+        self.statusBar().showMessage(f"Detected {total_objects} objects across {len(counts)} classes")
+
     def draw_detections_on_qimage(self, q_image, detections):
         """
-        Draw detection boxes on QImage using QPainter.
+        Draw oriented bounding boxes with labels on QImage using QPainter.
 
         Args:
             q_image: QImage to draw on
-            detections: List of detection dicts
+            detections: List of detection dicts from ObjectDetector
+                Format: [{'class_id': str, 'confidence': float, 'bbox': np.array[4,2],
+                         'center': tuple, 'angle': float}, ...]
 
         Returns:
-            QImage with detections drawn
+            QImage with detections drawn (oriented bounding boxes + labels)
+
+        Drawing Features:
+        - Oriented bounding boxes (4 corners, can be rotated)
+        - Class labels with confidence scores above boxes
+        - Different colors for different object classes
+        - Center points marked with circles
+        - FPS overlay in top-left corner
         """
         if not detections:
-            return q_image
+            # No detections, just draw FPS
+            result_image = q_image.copy()
+            painter = QPainter(result_image)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+            # Draw FPS
+            painter.setPen(QColor(0, 255, 9))
+            font = painter.font()
+            font.setPointSize(24)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.drawText(20, 50, f"FPS: {self.current_fps:.1f}")
+
+            painter.end()
+            return result_image
 
         # Create a copy to draw on
         result_image = q_image.copy()
@@ -588,41 +697,87 @@ class CameraControlApp(QMainWindow):
         painter = QPainter(result_image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Draw detections and fps
-        pen = QPen()
-        pen.setWidth(12)
-
+        # Draw FPS
         painter.setPen(QColor(0, 255, 9))
         font = painter.font()
         font.setPointSize(24)
         font.setBold(True)
         painter.setFont(font)
-
         painter.drawText(20, 50, f"FPS: {self.current_fps:.1f}")
-        
-        for detection in detections:
-            det_type = detection.get('type', 'Unknown')
-            points = detection.get('points', None)
 
-            if points is None or len(points) == 0:
+        # Prepare for drawing detections
+        pen = QPen()
+        pen.setWidth(3)
+
+        # Color map for different classes (consistent colors per class)
+        color_map = {}
+
+        # Draw each detection
+        for detection in detections:
+            class_name = detection.get('class_id', 'Unknown')
+            confidence = detection.get('confidence', 0.0)
+            bbox = detection.get('bbox', None)  # [4, 2] array of corners
+            center = detection.get('center', None)
+
+            if bbox is None or len(bbox) != 4:
                 continue
 
-            # Draw polygon
-            qpoints = [QPoint(int(p[0]), int(p[1])) for p in points]
+            # Generate consistent color for this class
+            if class_name not in color_map:
+                # Use hash to generate consistent color
+                hash_val = hash(class_name)
+                color_map[class_name] = QColor(
+                    (hash_val & 0xFF),
+                    ((hash_val >> 8) & 0xFF),
+                    ((hash_val >> 16) & 0xFF)
+                )
 
-            # Choose color based on type
-            if det_type == 'QR':
-                pen.setColor(QColor(0, 255, 0))  # Green for QR codes
+            color = color_map[class_name]
+            pen.setColor(color)
+            painter.setPen(pen)
+
+            # Draw oriented bounding box (4 corners)
+            qpoints = [QPoint(int(p[0]), int(p[1])) for p in bbox]
+            painter.drawPolygon(qpoints)
+
+            # Draw label background and text
+            label = f"{class_name}: {confidence*100:.1f}%"
+
+            # Set font for label
+            label_font = painter.font()
+            label_font.setPointSize(14)
+            label_font.setBold(True)
+            painter.setFont(label_font)
+
+            # Get label size for background rectangle
+            metrics = painter.fontMetrics()
+            label_rect = metrics.boundingRect(label)
+            label_w = label_rect.width() + 10
+            label_h = label_rect.height() + 4
+
+            # Position label above top-left corner of bbox
+            label_x = int(bbox[0][0])
+            label_y = int(bbox[0][1]) - label_h - 5
+
+            # Ensure label stays within image bounds
+            if label_y < 0:
+                label_y = int(bbox[0][1]) + 5  # Draw below if above is out of bounds
+
+            # Draw label background (filled rectangle)
+            painter.fillRect(label_x, label_y, label_w, label_h, color)
+
+            # Draw label text (white on colored background)
+            painter.setPen(QColor(255, 255, 255))
+            painter.drawText(label_x + 5, label_y + label_h - 5, label)
+
+            # Draw center point
+            if center is not None:
                 painter.setPen(pen)
-
-                # Draw QR code box
-                painter.drawPolygon(qpoints)
-            else:
-                pen.setColor(QColor(255, 0, 0))  # Red for barcodes
-                painter.setPen(pen)
-
-                # Draw barcode box
-                painter.drawPolygon(qpoints)
+                painter.setBrush(color)
+                painter.drawEllipse(
+                    QPoint(int(center[0]), int(center[1])),
+                    5, 5
+                )
 
         painter.end()
         return result_image
@@ -644,12 +799,16 @@ class CameraControlApp(QMainWindow):
 
     def log_message(self, message):
         """
-        Log a message to the results text area.
+        Log a message to the log file (not displayed in UI).
+
+        Logs are now written to camera_app.log file instead of the UI text box.
+        This keeps the UI clean and focused on object detection statistics.
 
         Args:
             message: Message to log
         """
-        self.results_text.append(f"[LOG] {message}")
+        # Log to file using logger
+        self.logger.info(message)
 
     def closeEvent(self, event):
         """
