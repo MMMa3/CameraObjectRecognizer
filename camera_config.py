@@ -29,11 +29,11 @@ from IMVApi import *
 
 # Configure module logger
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)  # Changed to DEBUG to capture debug messages
+logger.setLevel(logging.WARNING)  # Changed to DEBUG to capture debug messages
 
 # Create file handler if not already exists
 if not logger.handlers:
-    file_handler = logging.FileHandler('camera_config.log', mode='a')  # Changed to 'a' (append) mode
+    file_handler = logging.FileHandler('camera_config.log', mode='a')
     file_handler.setLevel(logging.DEBUG)
     formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
     file_handler.setFormatter(formatter)

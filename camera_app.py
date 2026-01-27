@@ -26,7 +26,7 @@ import os
 import datetime
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QComboBox, QTextEdit, QGroupBox, QMessageBox, QSizePolicy,
+    QPushButton, QLabel, QComboBox, QGroupBox, QMessageBox, QSizePolicy,
     QDoubleSpinBox, QLineEdit, QScrollArea, QTableWidget, QTableWidgetItem, QHeaderView
 )
 from PySide6.QtCore import Qt, Slot, QPoint, QTimer
@@ -199,7 +199,7 @@ class CameraControlApp(QMainWindow):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Quantity
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)  # Mean Position
 
-        self.results_table.setMinimumHeight(150)
+        self.results_table.setMinimumHeight(100)
         self.results_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         results_layout.addWidget(self.results_table)
@@ -707,14 +707,15 @@ class CameraControlApp(QMainWindow):
 
         # Prepare for drawing detections
         pen = QPen()
-        pen.setWidth(3)
+        pen.setWidth(10)
 
         # Color map for different classes (consistent colors per class)
         color_map = {}
 
         # Draw each detection
         for detection in detections:
-            class_name = detection.get('class_id', 'Unknown')
+            class_id = detection.get('class_id', 'Unknown')
+            class_name = detection.get('class_name', f'Class_{class_id}')
             confidence = detection.get('confidence', 0.0)
             bbox = detection.get('bbox', None)  # [4, 2] array of corners
             center = detection.get('center', None)
@@ -736,6 +737,9 @@ class CameraControlApp(QMainWindow):
             pen.setColor(color)
             painter.setPen(pen)
 
+            # Ensure no fill for bounding box
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
             # Draw oriented bounding box (4 corners)
             qpoints = [QPoint(int(p[0]), int(p[1])) for p in bbox]
             painter.drawPolygon(qpoints)
@@ -745,7 +749,7 @@ class CameraControlApp(QMainWindow):
 
             # Set font for label
             label_font = painter.font()
-            label_font.setPointSize(14)
+            label_font.setPointSize(24)
             label_font.setBold(True)
             painter.setFont(label_font)
 
@@ -756,8 +760,8 @@ class CameraControlApp(QMainWindow):
             label_h = label_rect.height() + 4
 
             # Position label above top-left corner of bbox
-            label_x = int(bbox[0][0])
-            label_y = int(bbox[0][1]) - label_h - 5
+            label_x = int(bbox[1][0])
+            label_y = int(bbox[1][1]) - label_h - 5
 
             # Ensure label stays within image bounds
             if label_y < 0:

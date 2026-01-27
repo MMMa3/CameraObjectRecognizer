@@ -71,20 +71,20 @@ class CameraWorker(QThread):
         super().__init__()
         # Create a dedicated logger for this module
         self.logger = logging.getLogger(__name__)
-        self.logger.setLevel(logging.INFO)
+        self.logger.setLevel(logging.WARNING)
 
         # Create file handler if not already exists
         if not self.logger.handlers:
             file_handler = logging.FileHandler('camera_worker.log', mode='w')
-            file_handler.setLevel(logging.INFO)
+            file_handler.setLevel(logging.WARNING)
             formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
             file_handler.setFormatter(formatter)
             self.logger.addHandler(file_handler)
         self.camera = camera
         self.running = False
         # Replace CodeRecognizer with ObjectDetector
-        # TODO: Update model_path to your custom trained model (e.g., "best.pt")
-        self.detector = ObjectDetector(model_path="yolo26n-obb.pt", confidence_threshold=0.5)
+        # TODO: Update model_path to custom trained model (e.g., "best.pt")
+        self.detector = ObjectDetector(model_path="E:/ENCIntern/train_results/train4/weights/best.pt", confidence_threshold=0.5)
         # self.recognizer = CodeRecognizer()  # Deprecated
         # self.storage = CodeStorage()  # Deprecated
 
@@ -99,7 +99,7 @@ class CameraWorker(QThread):
         # Lower value = more frequent detection (more accurate but slower)
         # Higher value = less frequent detection (faster but may miss objects)
         # Recommended: 10-30 for real-time applications
-        self.recognition_interval = 10  # Process every 10th frame for async object detection
+        self.recognition_interval = 20  # Process every 10th frame for async object detection
 
         # Display frame skip counter for UI optimization
         self.display_count = 0

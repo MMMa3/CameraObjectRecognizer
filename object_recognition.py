@@ -40,8 +40,8 @@ logger.setLevel(logging.INFO)
 
 # Create file handler if not already exists
 if not logger.handlers:
-    file_handler = logging.FileHandler('object_recognition.log', mode='a')
-    file_handler.setLevel(logging.INFO)
+    file_handler = logging.FileHandler('object_recognition.log', mode='w')
+    file_handler.setLevel(logging.WARNING)
     formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
@@ -62,7 +62,8 @@ class ObjectDetector:
 
     Output Format:
     - Detections: List of dicts with keys:
-        - 'class_id': str - Object class name (e.g., "Bearing_01")
+        - 'class_id': int - Object class index (numeric)
+        - 'class_name': str - Object class name (e.g., "Bearing_01")
         - 'confidence': float - Detection confidence (0-1)
         - 'bbox': np.array - Oriented bounding box corners [4x2] (x, y)
         - 'center': tuple - Bounding box center (cx, cy)
@@ -124,10 +125,12 @@ class ObjectDetector:
 
             # Extract class names from model
             if hasattr(self.model, 'names'):
-                self.class_names = self.model.names
+                # Create a copy of the class names dictionary to avoid reference issues
+                self.class_names = self.model.names.copy() if isinstance(self.model.names, dict) else dict(self.model.names)
                 logger.info(f"Model loaded successfully. Classes: {self.class_names}")
             else:
                 logger.warning("Model loaded but class names not available")
+                self.class_names = {}
 
         except FileNotFoundError:
             logger.error(f"Model file not found: {self.model_path}")
@@ -150,7 +153,8 @@ class ObjectDetector:
         Returns:
             tuple: (detections_list, count_dict)
                 detections_list: List of detection dicts with keys:
-                    - 'class_id': str - Object class name
+                    - 'class_id': int - Object class index (numeric)
+                    - 'class_name': str - Object class name
                     - 'confidence': float - Detection confidence (0-1)
                     - 'bbox': np.array - Oriented bounding box corners [4x2]
                     - 'center': tuple - Box center (cx, cy)
@@ -163,7 +167,8 @@ class ObjectDetector:
         Example Output:
             detections = [
                 {
-                    'class_id': 'Bearing_01',
+                    'class_id': 0,
+                    'class_name': 'Bearing_01',
                     'confidence': 0.95,
                     'bbox': np.array([[x1,y1], [x2,y2], [x3,y3], [x4,y4]]),
                     'center': (cx, cy),
@@ -195,8 +200,13 @@ class ObjectDetector:
                 image,
                 conf=self.confidence_threshold,
                 verbose=False,  # Suppress console output
-                # device='cuda',  # TODO: Uncomment for GPU acceleration
+                device='cuda',
             )
+
+            # Update class_names after first inference (sometimes needed for YOLO models)
+            if not self.class_names and hasattr(self.model, 'names'):
+                self.class_names = self.model.names.copy() if isinstance(self.model.names, dict) else dict(self.model.names)
+                logger.info(f"Class names updated after inference: {self.class_names}")
 
             # Parse results
             detections = []
@@ -206,60 +216,65 @@ class ObjectDetector:
                 result = results[0]  # Single image result
 
                 # Check if OBB detections exist
-                if hasattr(result, 'obb') and result.obb is not None:
+                if hasattr(result, 'obb') and result.obb is not None and len(result.obb) > 0:
                     obb_data = result.obb
 
-                    # Extract OBB information
+                    # Extract OBB information (following Ultralytics API pattern)
                     # obb_data structure from Ultralytics:
-                    # - xyxyxyxy: Oriented box corners [N, 4, 2]
+                    # - xyxyxyxy: Oriented box corners [N, 4, 2] in polygon format
                     # - conf: Confidence scores [N]
-                    # - cls: Class indices [N]
+                    # - cls: Class indices [N] (as tensor)
                     # - xywhr: [x_center, y_center, width, height, rotation] [N, 5]
 
-                    if hasattr(obb_data, 'xyxyxyxy') and obb_data.xyxyxyxy is not None:
-                        boxes = obb_data.xyxyxyxy.cpu().numpy()  # [N, 4, 2] - 4 corners
-                        confidences = obb_data.conf.cpu().numpy()  # [N]
-                        class_ids = obb_data.cls.cpu().numpy().astype(int)  # [N]
+                    # Get polygon format corners (4 points per box)
+                    boxes = obb_data.xyxyxyxy.cpu().numpy()  # [N, 4, 2] - 4 corners
 
-                        # Get xywhr for angle extraction if available
-                        angles = None
-                        if hasattr(obb_data, 'xywhr') and obb_data.xywhr is not None:
-                            xywhr = obb_data.xywhr.cpu().numpy()  # [N, 5]
-                            angles = xywhr[:, 4]  # Rotation angles in radians
+                    # Get confidence scores
+                    confidences = obb_data.conf.cpu().numpy()  # [N]
 
-                        # Process each detection
-                        for i in range(len(boxes)):
-                            bbox_corners = boxes[i]  # [4, 2] - four corners
-                            confidence = float(confidences[i])
-                            class_idx = int(class_ids[i])
+                    # Get class indices (convert tensor to int)
+                    class_ids = obb_data.cls.int().cpu().numpy()  # [N] as integers
 
-                            # Get class name
-                            class_name = self.class_names.get(class_idx, f"Class_{class_idx}")
+                    # Get xywhr format for center coordinates and angles
+                    xywhr = obb_data.xywhr.cpu().numpy()  # [N, 5]
+                    # xywhr format: [center_x, center_y, width, height, rotation_angle_radians]
 
-                            # Calculate center point
-                            center_x = np.mean(bbox_corners[:, 0])
-                            center_y = np.mean(bbox_corners[:, 1])
-                            center = (float(center_x), float(center_y))
+                    # Process each detection
+                    for i in range(len(boxes)):
+                        bbox_corners = boxes[i]  # [4, 2] - four corners
+                        confidence = float(confidences[i])
+                        class_idx = int(class_ids[i])
 
-                            # Get rotation angle (convert radians to degrees)
-                            angle = float(np.degrees(angles[i])) if angles is not None else 0.0
+                        # Get class name
+                        class_name = self.class_names.get(class_idx, f"Class_{class_idx}")
+                        logger.info(f"class_name: {class_name}")
 
-                            # Create detection dict
-                            detection = {
-                                'class_id': class_name,
-                                'confidence': confidence,
-                                'bbox': bbox_corners.astype(np.int32),  # For drawing
-                                'center': center,
-                                'angle': angle
-                            }
+                        # Get center point and angle from xywhr
+                        center_x = float(xywhr[i, 0])  # x_center from xywhr
+                        center_y = float(xywhr[i, 1])  # y_center from xywhr
+                        center = (center_x, center_y)
 
-                            detections.append(detection)
-                            self.total_detections += 1
+                        # Get rotation angle (convert radians to degrees)
+                        angle_radians = xywhr[i, 4]  # rotation angle in radians
+                        angle = float(np.degrees(angle_radians))
 
-                            # Update class counts
-                            class_counts[class_name] = class_counts.get(class_name, 0) + 1
+                        # Create detection dict
+                        detection = {
+                            'class_id': class_idx,  # Store the numeric index
+                            'class_name': class_name,  # Store the name as well
+                            'confidence': confidence,
+                            'bbox': bbox_corners.astype(np.int32),  # For drawing
+                            'center': center,
+                            'angle': angle
+                        }
 
-                        logger.debug(f"Frame {self.frame_count}: Detected {len(detections)} objects")
+                        detections.append(detection)
+                        self.total_detections += 1
+
+                        # Update class counts
+                        class_counts[class_name] = class_counts.get(class_name, 0) + 1
+
+                    logger.debug(f"Frame {self.frame_count}: Detected {len(detections)} objects")
 
                 else:
                     logger.debug(f"Frame {self.frame_count}: No OBB data in results")
@@ -291,10 +306,31 @@ class ObjectDetector:
         self.total_detections = 0
         logger.info("Detection statistics reset")
 
+    def get_class_names(self) -> Dict[int, str]:
+        """
+        Get current class names mapping.
+
+        Returns:
+            dict: Mapping of class indices to class names
+        """
+        return self.class_names.copy() if self.class_names else {}
+
+    def refresh_class_names(self):
+        """
+        Refresh class names from the model.
+        Useful if class names weren't available during initial load.
+        """
+        if self.model is not None and hasattr(self.model, 'names'):
+            self.class_names = self.model.names.copy() if isinstance(self.model.names, dict) else dict(self.model.names)
+            logger.info(f"Class names refreshed: {self.class_names}")
+            return True
+        return False
+
 
 # ==================== Utility Functions ====================
 
 def draw_obb_on_image(image: np.ndarray, detections: List[Dict],
+                      detector: 'ObjectDetector' = None,
                       color_map: Optional[Dict[str, Tuple[int, int, int]]] = None) -> np.ndarray:
     """
     Draw oriented bounding boxes with labels on image.
@@ -302,6 +338,7 @@ def draw_obb_on_image(image: np.ndarray, detections: List[Dict],
     Args:
         image: OpenCV image (BGR format)
         detections: List of detection dicts from detect_objects()
+        detector: ObjectDetector instance (for class name mapping)
         color_map: Optional dict mapping class names to BGR colors
                    If None, auto-generates colors based on class name hash
 
@@ -321,14 +358,28 @@ def draw_obb_on_image(image: np.ndarray, detections: List[Dict],
     # Create copy to avoid modifying original
     result_image = image.copy()
 
+    # Debug output
+    if detector is not None:
+        logger.info(f"[draw_obb_on_image] detector.class_names: {detector.class_names}")
+        logger.info(f"[draw_obb_on_image] Number of classes: {len(detector.class_names) if detector.class_names else 0}")
+    else:
+        logger.warning("[draw_obb_on_image] No detector provided")
+
     # Generate color map if not provided
     if color_map is None:
         color_map = {}
 
     for detection in detections:
-        class_name = detection['class_id']
+        class_id = detection['class_id']  # This is now a numeric index
         confidence = detection['confidence']
         bbox = detection['bbox']  # [4, 2] corners
+
+        # Convert numeric class_id to class name using detector's class_names
+        if detector is not None and hasattr(detector, 'class_names'):
+            class_name = detector.class_names.get(class_id, f"Class_{class_id}")
+        else:
+            # Fallback: use class_id as string if no detector provided
+            class_name = f"Class_{class_id}"
 
         # Get or generate color for this class
         if class_name not in color_map:
@@ -351,13 +402,13 @@ def draw_obb_on_image(image: np.ndarray, detections: List[Dict],
 
         # Get label size for background rectangle
         font = cv2.FONT_HERSHEY_SIMPLEX
-        font_scale = 0.6
-        thickness = 2
+        font_scale = 2.0
+        thickness = 4
         (label_w, label_h), baseline = cv2.getTextSize(label, font, font_scale, thickness)
 
         # Draw label above top-left corner of bbox
-        label_x = int(bbox[0][0])
-        label_y = int(bbox[0][1]) - 10
+        label_x = int(bbox[1][0])
+        label_y = int(bbox[1][1]) - 10
 
         # Draw background rectangle
         cv2.rectangle(
@@ -399,11 +450,17 @@ if __name__ == "__main__":
 
     # Test 1: Initialize detector
     print("\nTest 1: Initializing detector...")
-    detector = ObjectDetector(model_path="yolo26n-obb.pt", confidence_threshold=0.5)
+    detector = ObjectDetector(model_path="E:/ENCIntern/train_results/train4/weights/best.pt", confidence_threshold=0.5)
 
     if detector.model_loaded:
         print("✓ Model loaded successfully")
-        print(f"  Classes: {detector.class_names}")
+        print(f"  Classes (after load): {detector.class_names}")
+        print(f"  Number of classes: {len(detector.class_names)}")
+        if detector.model and hasattr(detector.model, 'names'):
+            print(f"  Model.names type: {type(detector.model.names)}")
+            print(f"  Model.names content: {detector.model.names}")
+        else:
+            print("  Model.names: Not available")
     else:
         print("✗ Model loading failed")
         print("  TODO: Install ultralytics and download model")
@@ -413,7 +470,7 @@ if __name__ == "__main__":
     # Test 2: Load test image
     print("\nTest 2: Loading test image...")
     # TODO: Replace with your test image path
-    test_image_path = "test_image.jpg"
+    test_image_path = "E:/ENCIntern/data-obb/val/images/capture_20260122_113238.jpg"
 
     try:
         image = cv2.imread(test_image_path)
@@ -428,25 +485,33 @@ if __name__ == "__main__":
 
     # Test 3: Run detection
     print("\nTest 3: Running detection...")
+    import datetime
+    start = datetime.datetime.now()
     detections, counts = detector.detect_objects(image)
+    time = datetime.datetime.now()-start
+    print(f"Time spent for single detection: {time}")
 
     print(f"✓ Detection complete")
     print(f"  Detected {len(detections)} objects")
     print(f"  Class counts: {counts}")
+    print(f"  Classes (after inference): {detector.class_names}")
+    print(f"  Number of classes: {len(detector.class_names)}")
 
     # Print detailed detection info
     if detections:
         print("\nDetailed Results:")
         for i, det in enumerate(detections):
             print(f"  Object {i+1}:")
-            print(f"    Class: {det['class_id']}")
+            print(f"    Class ID (index): {det['class_id']}")
+            print(f"    Class Name: {det.get('class_name', 'N/A')}")
             print(f"    Confidence: {det['confidence']:.2%}")
             print(f"    Center: ({det['center'][0]:.1f}, {det['center'][1]:.1f})")
             print(f"    Angle: {det['angle']:.1f}°")
 
     # Test 4: Draw results
     print("\nTest 4: Drawing results...")
-    result_image = draw_obb_on_image(image, detections)
+    print(f"  Detector class_names before drawing: {detector.class_names}")
+    result_image = draw_obb_on_image(image, detections, detector)
 
     # Save result
     output_path = "detection_result.jpg"
