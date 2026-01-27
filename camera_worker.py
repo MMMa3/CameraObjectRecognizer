@@ -84,7 +84,7 @@ class CameraWorker(QThread):
         self.running = False
         # Replace CodeRecognizer with ObjectDetector
         # TODO: Update model_path to custom trained model (e.g., "best.pt")
-        self.detector = ObjectDetector(model_path="E:/ENCIntern/train_results/train4/weights/best.pt", confidence_threshold=0.5)
+        self.detector = ObjectDetector(model_path="E:/ENCIntern/train_results/train14/weights/best.pt", confidence_threshold=0.5)
         # self.recognizer = CodeRecognizer()  # Deprecated
         # self.storage = CodeStorage()  # Deprecated
 
@@ -212,8 +212,9 @@ class CameraWorker(QThread):
             # Queue for async recognition
             if self.frame_count % self.recognition_interval == 0:
                 try:
-                    # Non-blocking put, discard if queue is full
-                    self.recognition_queue.put_nowait(rgb_image.copy())
+                    # Non-blocking put, discard if queue is full, resize to screening image in advance
+                    resized_for_inference = cv2.resize(rgb_image, (720, 610), interpolation=cv2.INTER_LINEAR)
+                    self.recognition_queue.put_nowait(resized_for_inference)
                 except queue.Full:
                     self.logger.debug("Recognition queue full, skipping frame")
 
@@ -471,6 +472,9 @@ class CameraWorker(QThread):
         """
         Convert RGB image to QImage for Qt display.
 
+        Performance Optimization: Resize image to 720 (720x600) before conversion
+        to reduce data transfer to main thread and improve UI responsiveness.
+
         Args:
             rgb_image: RGB image (numpy array)
 
@@ -478,6 +482,30 @@ class CameraWorker(QThread):
             QImage object or None
         """
         try:
+            # Resize to 720 (720x600) to reduce main thread processing
+            # This significantly improves UI responsiveness
+            target_height = 610
+            target_width = 720
+
+            height, width = rgb_image.shape[:2]
+
+            # Only resize if image is larger than 720
+            if height > target_height or width > target_width:
+                # Calculate aspect ratio to maintain proportions
+                aspect_ratio = width / height
+
+                if aspect_ratio > target_width / target_height:
+                    # Width is the limiting factor
+                    new_width = target_width
+                    new_height = int(target_width / aspect_ratio)
+                else:
+                    # Height is the limiting factor
+                    new_height = target_height
+                    new_width = int(target_height * aspect_ratio)
+
+                # Resize using INTER_LINEAR (good balance of speed and quality)
+                rgb_image = cv2.resize(rgb_image, (new_width, new_height), interpolation=cv2.INTER_LINEAR)
+
             height, width, channels = rgb_image.shape
             bytes_per_line = channels * width
 

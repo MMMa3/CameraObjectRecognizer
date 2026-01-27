@@ -83,10 +83,13 @@ class CameraControlApp(QMainWindow):
         # Detection results for annotation overlay
         self.current_detections = []
 
+        # Cache for table optimization: avoid rebuilding if content hasn't changed
+        self.cached_detections_hash = None
+
         # Object counts for statistics table
         self.current_counts = {}  # NEW: {class_name: count}
 
-        # fps 
+        # fps
         self.current_fps = 0.0
 
         # Temperature monitoring
@@ -178,13 +181,13 @@ class CameraControlApp(QMainWindow):
         main_layout.addWidget(video_group)
 
         # ===== Results Display Group =====
-        results_group = QGroupBox("Object Detection Statistics")
+        results_group = QGroupBox("Object Detection Results")
         results_layout = QVBoxLayout()
 
-        # Statistics table (replaces text log box)
+        # Statistics table - shows each detected object in sequence (no grouping by class)
         self.results_table = QTableWidget()
         self.results_table.setColumnCount(4)
-        self.results_table.setHorizontalHeaderLabels(["No.", "Type", "Quantity", "Mean Position (X, Y)"])
+        self.results_table.setHorizontalHeaderLabels(["No.", "Type", "Confidence", "Position (X, Y)"])
 
         # Set table properties
         self.results_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)  # Read-only
@@ -196,8 +199,8 @@ class CameraControlApp(QMainWindow):
         header = self.results_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)  # No.
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)  # Type
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Quantity
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)  # Mean Position
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Confidence
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)  # Position
 
         self.results_table.setMinimumHeight(100)
         self.results_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -484,8 +487,11 @@ class CameraControlApp(QMainWindow):
         Uses frame dropping strategy to prevent queue buildup and reduce latency.
         Overlays detection boxes if available.
 
+        Optimization: Image is already resized to 720p in worker thread,
+        so no scaling is needed here - just direct display.
+
         Args:
-            q_image: QImage object containing the processed frame
+            q_image: QImage object containing the processed frame (already resized to 720p)
         """
         # Drop frame if still processing previous frame (prevents queue buildup)
         if self.is_processing_frame:
@@ -499,14 +505,10 @@ class CameraControlApp(QMainWindow):
                 if self.current_detections:
                     q_image = self.draw_detections_on_qimage(q_image, self.current_detections)
 
-                # Scale image to fit display while maintaining aspect ratio
+                # No scaling needed - image already resized in worker thread
+                # Just convert to pixmap and display directly
                 pixmap = QPixmap.fromImage(q_image)
-                scaled_pixmap = pixmap.scaled(
-                    self.video_label.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.FastTransformation
-                )
-                self.video_label.setPixmap(scaled_pixmap)
+                self.video_label.setPixmap(pixmap)
         finally:
             self.is_processing_frame = False
 
@@ -585,7 +587,10 @@ class CameraControlApp(QMainWindow):
     @Slot(list)
     def update_detections(self, detections):
         """
-        Update detection results for overlay drawing.
+        Update detection results for overlay drawing and table display.
+
+        Performance Optimization: Also updates the results table here to avoid
+        redundant processing. Compares detection hash to avoid unnecessary table rebuilds.
 
         Args:
             detections: List of detection dicts from ObjectDetector
@@ -594,68 +599,92 @@ class CameraControlApp(QMainWindow):
         """
         self.current_detections = detections
 
+        # Update table with individual detections (optimized with caching)
+        self._update_detections_table(detections)
+
+    def _update_detections_table(self, detections):
+        """
+        Update the results table with individual detections (not grouped by class).
+
+        Performance Optimization: Uses hash comparison to avoid rebuilding table
+        if detection content hasn't changed.
+
+        Args:
+            detections: List of detection dicts from ObjectDetector
+        """
+        # Create hash of detection content for comparison
+        # Use tuple of (class_name, confidence rounded to 2 decimals, center position)
+        detections_tuple = tuple(
+            (det.get('class_name', 'Unknown'),
+             round(det.get('confidence', 0.0), 2),
+             tuple(round(c, 1) for c in det.get('center', (0, 0))))
+            for det in detections
+        )
+        detections_hash = hash(detections_tuple)
+
+        # Check if content has changed
+        if detections_hash == self.cached_detections_hash:
+            # No change, skip table rebuild
+            return
+
+        # Update cache
+        self.cached_detections_hash = detections_hash
+
+        # Clear existing table
+        self.results_table.setRowCount(0)
+
+        if not detections:
+            self.statusBar().showMessage("No objects detected")
+            return
+
+        # Populate table with each individual detection
+        for idx, detection in enumerate(detections):
+            self.results_table.insertRow(idx)
+
+            # Column 0: No.
+            self.results_table.setItem(idx, 0, QTableWidgetItem(str(idx + 1)))
+
+            # Column 1: Type (class name)
+            class_name = detection.get('class_name', f"Class_{detection.get('class_id', 'Unknown')}")
+            self.results_table.setItem(idx, 1, QTableWidgetItem(class_name))
+
+            # Column 2: Confidence
+            confidence = detection.get('confidence', 0.0)
+            conf_text = f"{confidence*100:.1f}%"
+            self.results_table.setItem(idx, 2, QTableWidgetItem(conf_text))
+
+            # Column 3: Position (X, Y)
+            center = detection.get('center', (0, 0))
+            pos_text = f"({center[0]:.1f}, {center[1]:.1f})"
+            self.results_table.setItem(idx, 3, QTableWidgetItem(pos_text))
+
+        # Update status bar with total count
+        self.statusBar().showMessage(f"Detected {len(detections)} objects")
+
     @Slot(dict)
     def update_statistics_table(self, counts):
         """
-        Update the statistics table with object counts and positions.
+        Update object counts (kept for backward compatibility).
+
+        Note: Table is now updated in update_detections() with individual objects,
+        so this method just updates the cached counts.
 
         Args:
             counts: Dictionary of object counts by class name
                 Format: {'Bearing_01': 3, 'Gear_02': 2, ...}
         """
         self.current_counts = counts
-
-        # Clear existing table
-        self.results_table.setRowCount(0)
-
-        if not counts:
-            return
-
-        # Calculate mean positions for each class from current_detections
-        class_positions = {}  # {class_name: [(x1, y1), (x2, y2), ...]}
-
-        for detection in self.current_detections:
-            class_name = detection['class_id']
-            center = detection['center']
-
-            if class_name not in class_positions:
-                class_positions[class_name] = []
-            class_positions[class_name].append(center)
-
-        # Populate table
-        row_num = 0
-        for class_name, count in sorted(counts.items()):
-            self.results_table.insertRow(row_num)
-
-            # Column 0: No.
-            self.results_table.setItem(row_num, 0, QTableWidgetItem(str(row_num + 1)))
-
-            # Column 1: Type (class name)
-            self.results_table.setItem(row_num, 1, QTableWidgetItem(class_name))
-
-            # Column 2: Quantity
-            self.results_table.setItem(row_num, 2, QTableWidgetItem(str(count)))
-
-            # Column 3: Mean Position (X, Y)
-            if class_name in class_positions and class_positions[class_name]:
-                positions = class_positions[class_name]
-                mean_x = sum(p[0] for p in positions) / len(positions)
-                mean_y = sum(p[1] for p in positions) / len(positions)
-                pos_text = f"({mean_x:.1f}, {mean_y:.1f})"
-            else:
-                pos_text = "N/A"
-
-            self.results_table.setItem(row_num, 3, QTableWidgetItem(pos_text))
-
-            row_num += 1
-
-        # Update status bar with total count
-        total_objects = sum(counts.values())
-        self.statusBar().showMessage(f"Detected {total_objects} objects across {len(counts)} classes")
+        # Table update is now handled in _update_detections_table()
 
     def draw_detections_on_qimage(self, q_image, detections):
         """
         Draw oriented bounding boxes with labels on QImage using QPainter.
+
+        Performance Optimization: FPS and labels are always drawn to ensure visibility.
+        The main performance gain comes from:
+        1. Image resize in worker thread (reduces main thread work)
+        2. Efficient QPainter operations
+        3. Table update caching (avoids unnecessary rebuilds)
 
         Args:
             q_image: QImage to draw on
@@ -673,23 +702,6 @@ class CameraControlApp(QMainWindow):
         - Center points marked with circles
         - FPS overlay in top-left corner
         """
-        if not detections:
-            # No detections, just draw FPS
-            result_image = q_image.copy()
-            painter = QPainter(result_image)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-            # Draw FPS
-            painter.setPen(QColor(0, 255, 9))
-            font = painter.font()
-            font.setPointSize(24)
-            font.setBold(True)
-            painter.setFont(font)
-            painter.drawText(20, 50, f"FPS: {self.current_fps:.1f}")
-
-            painter.end()
-            return result_image
-
         # Create a copy to draw on
         result_image = q_image.copy()
 
@@ -697,17 +709,22 @@ class CameraControlApp(QMainWindow):
         painter = QPainter(result_image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Draw FPS
+        # Always draw FPS text (updated every draw_interval frames)
         painter.setPen(QColor(0, 255, 9))
         font = painter.font()
-        font.setPointSize(24)
+        font.setPointSize(14)
         font.setBold(True)
         painter.setFont(font)
-        painter.drawText(20, 50, f"FPS: {self.current_fps:.1f}")
+        painter.drawText(10, 20, f"FPS: {self.current_fps:.1f}")
+
+        if not detections:
+            # No detections, only FPS is shown
+            painter.end()
+            return result_image
 
         # Prepare for drawing detections
         pen = QPen()
-        pen.setWidth(10)
+        pen.setWidth(5)
 
         # Color map for different classes (consistent colors per class)
         color_map = {}
@@ -740,16 +757,16 @@ class CameraControlApp(QMainWindow):
             # Ensure no fill for bounding box
             painter.setBrush(Qt.BrushStyle.NoBrush)
 
-            # Draw oriented bounding box (4 corners)
+            # Always draw oriented bounding box (4 corners) - every frame
             qpoints = [QPoint(int(p[0]), int(p[1])) for p in bbox]
             painter.drawPolygon(qpoints)
 
-            # Draw label background and text
+            # Always draw label text
             label = f"{class_name}: {confidence*100:.1f}%"
 
             # Set font for label
             label_font = painter.font()
-            label_font.setPointSize(24)
+            label_font.setPointSize(14)
             label_font.setBold(True)
             painter.setFont(label_font)
 
@@ -774,9 +791,11 @@ class CameraControlApp(QMainWindow):
             painter.setPen(QColor(255, 255, 255))
             painter.drawText(label_x + 5, label_y + label_h - 5, label)
 
-            # Draw center point
+            # Restore pen for next box
+            painter.setPen(pen)
+
+            # Always draw center point - every frame
             if center is not None:
-                painter.setPen(pen)
                 painter.setBrush(color)
                 painter.drawEllipse(
                     QPoint(int(center[0]), int(center[1])),
