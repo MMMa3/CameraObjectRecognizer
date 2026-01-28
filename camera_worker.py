@@ -117,6 +117,10 @@ class CameraWorker(QThread):
         # Callback function reference
         self.callback_func = None
 
+        # Latest frame storage for external access (e.g., calibration)
+        self.latest_frame = None  # Stores latest frame in BGR format (OpenCV standard)
+        self.frame_lock = threading.Lock()  # Thread-safe access to latest_frame
+
     def run(self):
         """
         Main worker thread loop using callback mode.
@@ -203,6 +207,11 @@ class CameraWorker(QThread):
             # Emit for display (fast, no blocking)
             self.frame_count += 1
             self.display_count += 1
+
+            # Store latest frame in BGR format for external access (e.g., calibration)
+            # Convert RGB to BGR for OpenCV compatibility
+            with self.frame_lock:
+                self.latest_frame = cv2.cvtColor(rgb_image, cv2.COLOR_RGB2BGR)
 
             if self.display_count % self.display_interval == 0:
                 q_image = self._convert_to_qimage(rgb_image)
@@ -561,6 +570,19 @@ class CameraWorker(QThread):
         self.status_signal.emit("Stop signal received")
         self.running = False
         self.recognition_running = False  # Stop recognition thread
+
+    def get_latest_frame(self):
+        """
+        Get the latest captured frame in BGR format (thread-safe).
+
+        Returns:
+            numpy.ndarray: Latest frame in BGR format (OpenCV standard), or None if no frame available
+        """
+        with self.frame_lock:
+            if self.latest_frame is not None:
+                return self.latest_frame.copy()  # Return a copy to avoid threading issues
+            return None
+
 
     def _cleanup(self):
         """

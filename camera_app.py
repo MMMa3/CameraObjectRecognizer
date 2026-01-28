@@ -36,6 +36,7 @@ import logging
 # Import SDK and custom modules
 from camera_worker import CameraWorker
 from camera_config import CameraConfig
+from camera_calibration import run_calibration_from_gui
 from ctypes import *
 
 sys.path.append("C:/Program Files/HuarayTech/MV Viewer/Development/Samples/Python/IMV/MVSDK")
@@ -405,8 +406,6 @@ class CameraControlApp(QMainWindow):
         1. Stop worker thread (stops frame grabbing)
         2. Close camera (IMV_Close)
         3. Destroy device handle (IMV_DestroyHandle)
-
-        TODO: Implement force disconnect option
         """
         self.log_message("Disconnecting camera...")
         self.statusBar().showMessage("Disconnecting...")
@@ -1383,9 +1382,24 @@ class CameraParameterWindow(QWidget):
         self.close_btn = QPushButton("Set as Default")
         self.close_btn.clicked.connect(self.set_as_default)
 
+        self.calibrate_btn = QPushButton("Camera Calibration")
+        self.calibrate_btn.clicked.connect(self.run_camera_calibration)
+        self.calibrate_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #3498db;
+                color: white;
+                font-weight: bold;
+                padding: 8px;
+            }
+            QPushButton:hover {
+                background-color: #2980b9;
+            }
+        """)
+
         button_layout.addWidget(self.apply_btn)
         button_layout.addWidget(self.reset_btn)
         button_layout.addWidget(self.close_btn)
+        button_layout.addWidget(self.calibrate_btn)
 
         layout.addLayout(button_layout)
 
@@ -1902,6 +1916,92 @@ class CameraParameterWindow(QWidget):
 
         except Exception as e:
             self.logger.error(f"Error in fresh_if_continuous: {e}")
+
+    def run_camera_calibration(self):
+        """
+        Launch Camera Calibration
+
+        this function would:
+        1. get picture size
+        2. run calibration using current video stream (no need to pause)
+        3. show calibration result
+        """
+        try:
+            # 确认是否要开始标定
+            reply = QMessageBox.question(
+                self,
+                "Camera Calibration",
+                "Going to launch calibration\n\n"
+                "Please Be Sure：\n"
+                "1. Prepared 8x6 calibration board\n"
+                "2. Size of calibration square 2.5cm x 2.5cm\n"
+                "3. Capture 15-20 pictures in different angles\n\n"
+                "Continue or not?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+
+            if reply == QMessageBox.StandardButton.No:
+                return
+
+            # 检查 worker 是否运行
+            if self.worker is None or not self.worker.isRunning():
+                QMessageBox.warning(
+                    self,
+                    "Warning",
+                    "Camera is not streaming. Please connect and start the camera first."
+                )
+                return
+
+            # 获取当前配置的图像尺寸
+            image_width = 720
+            image_height = 610
+
+            # 如果worker有resize配置，使用它
+            if hasattr(self.worker, 'resize_width') and hasattr(self.worker, 'resize_height'):
+                image_width = self.worker.resize_width
+                image_height = self.worker.resize_height
+
+            self.logger.info(f"Starting calibration with image size: {image_width}x{image_height}")
+
+            # 创建回调函数，从 worker 获取最新帧
+            def get_frame_callback():
+                return self.worker.get_latest_frame()
+
+            # 运行标定流程（不需要暂停取流）
+            mtx, dist, error = run_calibration_from_gui(
+                get_frame_callback,  # 传入回调函数而不是camera对象
+                image_size=(image_width, image_height),
+                board_size=(8, 6),
+                square_size=0.025
+            )
+
+            # 检查标定结果
+            if mtx is not None:
+                QMessageBox.information(
+                    self,
+                    "Calibration Done",
+                    f"Camera Calibration Finished\n\n"
+                    f"Reprojection Error: {error:.6f} pixel(s)\n"
+                    f"Image Size: {image_width}x{image_height}\n\n"
+                    f"Internal Reference Matrix:\n{mtx}\n\n"
+                    f"Distortion coefficient:\n{dist}"
+                )
+                self.logger.info(f"Calibration successful. Error: {error:.6f}")
+            else:
+                QMessageBox.warning(
+                    self,
+                    "Fail",
+                    "Camera Calibration Failed, check log file for more information\n\n"
+                )
+                self.logger.error("Calibration failed")
+
+        except Exception as e:
+            self.logger.exception(f"Error during calibration: {e}")
+            QMessageBox.critical(
+                self,
+                "Error",
+                f"Error occurred during calibration: \n{str(e)}"
+            )
 
     def closeEvent(self, event):
         if not self.is_grabbing:

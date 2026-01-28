@@ -554,30 +554,30 @@ python camera_app.py
 **Test Checklist:**
 
 1. **Device Discovery**
-   - [ ] Application starts without errors
-   - [ ] Cameras are detected and listed
+   - [x] Application starts without errors
+   - [x] Cameras are detected and listed
 
 2. **Camera Connection**
-   - [ ] Connect button works
-   - [ ] Video stream displays
-   - [ ] FPS counter appears on video
+   - [x] Connect button works
+   - [x] Video stream displays
+   - [x] FPS counter appears on video
 
 3. **Object Detection** (with custom model)
-   - [ ] Objects are detected and boxes drawn
-   - [ ] Class labels show above boxes
-   - [ ] Different classes have different colors
-   - [ ] Center points are marked
+   - [x] Objects are detected and boxes drawn
+   - [x] Class labels show above boxes
+   - [x] Different classes have different colors
+   - [x] Center points are marked
 
 4. **Statistics Table**
-   - [ ] Table updates with detected objects
-   - [ ] Columns: No., Type, Quantity, Mean Position
-   - [ ] Counts are accurate
-   - [ ] Mean positions are calculated
+   - [x] Table updates with detected objects
+   - [x] Columns: No., Type, Quantity, Mean Position
+   - [x] Counts are accurate
+   - [x] Mean positions are calculated
 
 5. **Performance**
-   - [ ] Video stream is smooth (no lag)
-   - [ ] FPS is acceptable (>10 FPS)
-   - [ ] Detection runs without errors
+   - [x] Video stream is smooth (no lag)
+   - [x] FPS is acceptable (>10 FPS)
+   - [x] Detection runs without errors
 
 ### Test 3: Performance Benchmarking
 
